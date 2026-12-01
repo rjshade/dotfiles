@@ -6,16 +6,17 @@ Personal configuration for zsh, tmux, Neovim, git, and ripgrep.
 
 ```sh
 git clone git@github.com:rjshade/dotfiles.git ~/.dotfiles
-sh ~/.dotfiles/init.sh
+bash ~/.dotfiles/init.sh            # pass --with-claude to also install Claude Code
 ```
 
 `init.sh`:
 - backs up any existing files it's about to replace (it prints the backup dir),
 - symlinks the configs into place,
 - initializes the `fast-syntax-highlighting` submodule,
-- installs dependencies via `brew` (macOS) or `apt-get` (Linux).
+- installs dependencies via `brew` (macOS) or `apt-get` (Linux),
+- sets `zsh` as the default shell.
 
-Set `DEBUG=1 sh ~/.dotfiles/init.sh` to trace each command.
+Set `DEBUG=1 bash ~/.dotfiles/init.sh` to trace each command.
 
 On a Synology NAS (detected via `/proc/syno_platform`) only the minimal zsh +
 tmux configs are installed.

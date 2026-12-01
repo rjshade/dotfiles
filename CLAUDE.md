@@ -13,7 +13,7 @@ This repo is an exception to the usual branch + PR rule: commit and push directl
 ## Setup and Installation
 
 The repository uses a central installation script:
-- **Installation**: Run `sh ~/.dotfiles/init.sh` to install and symlink all configurations
+- **Installation**: Run `bash ~/.dotfiles/init.sh` to install and symlink all configurations (pass `--with-claude` to also install Claude Code)
 - The script handles platform detection (Linux/macOS) and installs required packages via apt/homebrew
 - Creates symlinks for all configuration files in appropriate locations
 - Backs up existing configurations to a temporary directory

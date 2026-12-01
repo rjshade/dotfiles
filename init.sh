@@ -6,6 +6,21 @@ set -o pipefail
 # Set DEBUG=1 to trace each command as it runs.
 if [[ -n "${DEBUG:-}" ]]; then set -o xtrace; fi
 
+INSTALL_CLAUDE=false
+for arg in "$@"; do
+  case "$arg" in
+    --with-claude) INSTALL_CLAUDE=true ;;
+    -h|--help)
+      echo "Usage: bash ~/.dotfiles/init.sh [--with-claude]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
 DOTFILES_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PLATFORM=$(uname)
 IS_SYNOLOGY=false
@@ -27,8 +42,11 @@ fi
 link_dotfile() {
   local target="$1"
   local link_path="$2"
-  if [ -e "$link_path" ]; then mv "$link_path" "$backup_dir"; fi
-  if [ -h "$link_path" ]; then rm "$link_path"; fi
+  if [ -h "$link_path" ]; then
+    rm "$link_path"
+  elif [ -e "$link_path" ]; then
+    mv "$link_path" "$backup_dir"
+  fi
   ln -s "$target" "$link_path"
 }
 
@@ -46,8 +64,7 @@ git submodule update
 # --- Core configs (all platforms) ---
 
 link_dotfile "$DOTFILES_DIR/zsh" ~/.zsh
-if [ -h ~/.zshrc ]; then rm ~/.zshrc; fi
-ln -s "$DOTFILES_DIR/zsh/zshrc" ~/.zshrc
+link_dotfile "$DOTFILES_DIR/zsh/zshrc" ~/.zshrc
 
 link_dotfile "$DOTFILES_DIR/tmux.conf" ~/.tmux.conf
 
@@ -70,18 +87,29 @@ localconfig_path=~/.config/local/init.sh
 if [ -e "$localconfig_path" ]; then sh "$localconfig_path"; fi
 
 if [[ $IS_SYNOLOGY == false ]]; then
+  SUDO=""
+  if [ "$(id -u)" -ne 0 ]; then
+    SUDO="sudo"
+  fi
+
   # Platform specific installation
   if [[ $PLATFORM == "Linux" ]]; then
-    sudo apt-get install zsh tmux neovim fzf ripgrep cmake jq git-lfs
+    $SUDO apt-get update
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+      zsh tmux neovim fzf ripgrep cmake jq git-lfs
   elif [[ $PLATFORM == "Darwin" ]]; then
     brew install tmux nvim fzf ripgrep cmake jq git-lfs
   fi
 
   # Set zsh as default shell if it isn't already
-  if [ "$(basename "$SHELL")" != "zsh" ] && command -v zsh &> /dev/null; then
-    sudo chsh -s "$(which zsh)" "$USER"
+  target_user="${USER:-$(id -un)}"
+  current_shell="$(getent passwd "$target_user" 2>/dev/null | cut -d: -f7 || echo "${SHELL:-}")"
+  if [ "$(basename "$current_shell")" != "zsh" ] && command -v zsh &> /dev/null; then
+    $SUDO chsh -s "$(command -v zsh)" "$target_user"
   fi
 
-  # Install Claude Code
-  curl -fsSL https://claude.ai/install.sh | bash
+  # Install Claude Code (opt-in via --with-claude)
+  if [[ $INSTALL_CLAUDE == true ]]; then
+    curl -fsSL https://claude.ai/install.sh | bash
+  fi
 fi
