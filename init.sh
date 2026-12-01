@@ -96,7 +96,29 @@ if [[ $IS_SYNOLOGY == false ]]; then
   if [[ $PLATFORM == "Linux" ]]; then
     $SUDO apt-get update
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-      zsh tmux neovim fzf ripgrep cmake jq git-lfs
+      zsh tmux fzf ripgrep cmake jq git-lfs curl tar
+
+    # Install latest Neovim from GitHub Releases (distro apt packages lag far behind)
+    case "$(uname -m)" in
+      x86_64) nvim_arch="x86_64" ;;
+      aarch64|arm64) nvim_arch="arm64" ;;
+      *) nvim_arch="" ;;
+    esac
+    if [[ -n "$nvim_arch" ]]; then
+      if dpkg -s neovim >/dev/null 2>&1; then
+        $SUDO env DEBIAN_FRONTEND=noninteractive apt-get remove -y neovim
+      fi
+      nvim_tarball="nvim-linux-${nvim_arch}.tar.gz"
+      nvim_tmp="$(mktemp -d)"
+      curl -fsSL "https://github.com/neovim/neovim/releases/latest/download/${nvim_tarball}" -o "${nvim_tmp}/${nvim_tarball}"
+      $SUDO rm -rf /opt/nvim
+      $SUDO mkdir -p /opt/nvim
+      $SUDO tar -C /opt/nvim --strip-components=1 -xzf "${nvim_tmp}/${nvim_tarball}"
+      $SUDO ln -sf /opt/nvim/bin/nvim /usr/local/bin/nvim
+      rm -rf "$nvim_tmp"
+    else
+      $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y neovim
+    fi
   elif [[ $PLATFORM == "Darwin" ]]; then
     brew install tmux nvim fzf ripgrep cmake jq git-lfs
   fi
