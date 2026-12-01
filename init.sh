@@ -96,7 +96,7 @@ if [[ $IS_SYNOLOGY == false ]]; then
   if [[ $PLATFORM == "Linux" ]]; then
     $SUDO apt-get update
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-      zsh tmux fzf ripgrep cmake jq git-lfs curl tar
+      zsh tmux fzf ripgrep cmake jq git-lfs curl tar unzip xz-utils nodejs npm
 
     # Install latest Neovim from GitHub Releases (distro apt packages lag far behind)
     case "$(uname -m)" in
