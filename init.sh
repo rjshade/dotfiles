@@ -108,14 +108,21 @@ if [[ $IS_SYNOLOGY == false ]]; then
       if dpkg -s neovim >/dev/null 2>&1; then
         $SUDO env DEBIAN_FRONTEND=noninteractive apt-get remove -y neovim
       fi
-      nvim_tarball="nvim-linux-${nvim_arch}.tar.gz"
-      nvim_tmp="$(mktemp -d)"
-      curl -fsSL "https://github.com/neovim/neovim/releases/latest/download/${nvim_tarball}" -o "${nvim_tmp}/${nvim_tarball}"
-      $SUDO rm -rf /opt/nvim
-      $SUDO mkdir -p /opt/nvim
-      $SUDO tar -C /opt/nvim --strip-components=1 -xzf "${nvim_tmp}/${nvim_tarball}"
+      nvim_latest="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/neovim/neovim/releases/latest | sed 's|.*/||')"
+      nvim_current=""
+      if [ -x /opt/nvim/bin/nvim ]; then
+        nvim_current="$(/opt/nvim/bin/nvim --version | head -n 1 | awk '{print $2}')"
+      fi
+      if [[ -z "$nvim_latest" || "$nvim_current" != "$nvim_latest" ]]; then
+        nvim_tarball="nvim-linux-${nvim_arch}.tar.gz"
+        nvim_tmp="$(mktemp -d)"
+        curl -fsSL "https://github.com/neovim/neovim/releases/latest/download/${nvim_tarball}" -o "${nvim_tmp}/${nvim_tarball}"
+        $SUDO rm -rf /opt/nvim
+        $SUDO mkdir -p /opt/nvim
+        $SUDO tar -C /opt/nvim --strip-components=1 -xzf "${nvim_tmp}/${nvim_tarball}"
+        rm -rf "$nvim_tmp"
+      fi
       $SUDO ln -sf /opt/nvim/bin/nvim /usr/local/bin/nvim
-      rm -rf "$nvim_tmp"
     else
       $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y neovim
     fi
