@@ -6,6 +6,8 @@ Guidance for coding agents working in this personal dotfiles repository (`~/.dot
 
 **Always commit and push any changes to GitHub (`main`) before finishing.** This repo is an exception to the usual branch + PR rule: commit and push directly to `main`, and do not create branches or PRs here.
 
+**Then update every other machine that uses these dotfiles** (Macs, fi-dev servers, etc.): run `~/.dotfiles/update.sh` (alias `dfu`) on each one. It pulls `main` (stashing and restoring local edits) and re-runs `init.sh`. Never copy files between machines by hand; always go through GitHub. If you can reach a machine (e.g. `ssh fi-dev`), run it there yourself; otherwise tell the user which machines still need `dfu`.
+
 ## Setup & Platform Constraints
 
 - **Installer**: `bash ~/.dotfiles/init.sh` (optional `--with-claude`; `DEBUG=1` enables `xtrace`).
