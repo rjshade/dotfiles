@@ -79,6 +79,14 @@ export PATH=~/bin:$PATH
 # python/pip path
 export PATH=~/.local/bin:$PATH
 
+# Rex's CLI on macOS. The Rex app only adds it to PATH in terminals it opens,
+# so add it here for every shell (cw/ca need it). Linux installs it in /usr/bin.
+rex_cli_dir="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
+if [[ -x "$rex_cli_dir/rex" && ":$PATH:" != *":$rex_cli_dir:"* ]]; then
+  export PATH="$PATH:$rex_cli_dir"
+fi
+unset rex_cli_dir
+
 # node is managed via mise (see ~/.zshrc)
 
 # ------------------------------------------------------------------------------
