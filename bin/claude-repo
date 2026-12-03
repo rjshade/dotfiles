@@ -1,10 +1,13 @@
 #!/bin/bash
-# claude-repo REPO [TASK]
+# claude-repo REPO [TASK] [PROMPT]
+# claude-repo REPO "PROMPT"
 #
 # Open Claude Code on my fi-dev box in a new Rex session, working in its own
 # git worktree and branch of ~/project/REPO (see claude-worktree), and show it
-# in the Rex app. TASK names the branch and worktree; without one it gets a
-# timestamp name. Reusing a TASK reopens its worktree.
+# in the Rex app. TASK names the branch and worktree; reusing one reopens its
+# worktree. PROMPT, if given, is Claude's first message. A first argument that
+# isn't a valid task name (it has spaces, say) is taken as the prompt, and the
+# task is named from its first words; with neither, the name is a timestamp.
 #
 # On the Mac (which has ~/src) it targets the fi-dev Rex host; on the box it
 # uses the local Rex server. Used by the cw/ca shell functions and by the Rex
@@ -13,13 +16,28 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-repo=${1:?usage: claude-repo REPO [TASK]}
+repo=${1:?usage: claude-repo REPO [TASK] [PROMPT]}
 task=${2:-}
-[[ -z $task ]] && task=claude-$(date +%m%d-%H%M%S)
-if [[ ! $task =~ ^[A-Za-z0-9._-]+$ ]]; then
-  echo "claude-repo: task name may only use letters, digits, . _ and -" >&2
-  exit 2
+prompt=${3:-}
+if [[ -n $task && ! $task =~ ^[A-Za-z0-9._-]+$ ]]; then
+  if [[ -n $prompt ]]; then
+    echo "claude-repo: task name may only use letters, digits, . _ and -" >&2
+    exit 2
+  fi
+  prompt=$task
+  task=
 fi
+if [[ -z $task && -n $prompt ]]; then
+  # "Fix the unit labels in YIR!" -> fix-the-unit-labels-in-yir, cut at a
+  # word to at most 40 characters
+  task=$(printf '%s' "$prompt" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-')
+  task=$(sed -E 's/^-+//; s/-+$//' <<<"$task")
+  if (( ${#task} > 40 )); then
+    task=${task:0:41}
+    task=${task%-*}
+  fi
+fi
+[[ -z $task ]] && task=claude-$(date +%m%d-%H%M%S)
 
 # Rex actions run this with the Rex server's minimal PATH
 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
@@ -34,7 +52,7 @@ fi
 
 label=$repo-$task
 sid=$("${rex[@]}" new "$label" -c "$home/project/$repo" --json -- \
-  "$home/.dotfiles/bin/claude-worktree" "$repo" "$task" | jq -r .session_id)
+  "$home/.dotfiles/bin/claude-worktree" "$repo" "$task" ${prompt:+"$prompt"} | jq -r .session_id)
 
 # Bring it to the front in the Rex app, if one is connected
 client=$("${rex[@]}" client ls --json | jq -r '[.clients[] | select(.info.kind == "app")][0].client_id // empty')

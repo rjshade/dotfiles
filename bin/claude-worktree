@@ -1,18 +1,20 @@
 #!/bin/bash
-# claude-worktree REPO TASK
+# claude-worktree REPO TASK [PROMPT]
 #
 # Start Claude Code in a git worktree of ~/project/REPO (or ~/src/REPO) for
 # TASK, at ~/project/worktrees/REPO/TASK on branch TASK. A new worktree
 # branches from the latest origin default branch; an existing one is reused,
 # so the same TASK resumes it. Dependencies aren't installed up front: Claude
 # runs `yarn install` when it first needs to run something (lint, tsc, tests).
+# PROMPT, if given, is Claude's first message.
 # claude-repo runs this as the command of a new Rex session.
 set -o errexit
 set -o nounset
 set -o pipefail
 
 repo=${1:?usage: claude-worktree REPO TASK}
-task=${2:?usage: claude-worktree REPO TASK}
+task=${2:?usage: claude-worktree REPO TASK [PROMPT]}
+prompt=${3:-}
 
 main=$HOME/project/$repo
 [[ -d $main ]] || main=$HOME/src/$repo
@@ -36,4 +38,4 @@ if [[ ! -d $wt ]]; then
 fi
 
 cd "$wt"
-exec claude -n "$repo-$task"
+exec claude -n "$repo-$task" ${prompt:+"$prompt"}

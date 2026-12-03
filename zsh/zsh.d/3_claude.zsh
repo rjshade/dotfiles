@@ -1,7 +1,8 @@
 # Claude Code in a new Rex session on my fi-dev box, shown in the Rex app.
 #
-#   cw [task]   Claude in a new worktree of the web repo
-#   ca [task]   Claude in a new worktree of the admin repo
+#   cw [task] [prompt]   Claude in a new worktree of the web repo
+#   ca [task] [prompt]   Claude in a new worktree of the admin repo
+#   cw "fix the unit labels"   prompt only; the branch is named from it
 #
 # Each gets its own git worktree and branch (named TASK, or a timestamp),
 # branched from the latest origin main, so several can run at once. Claude
