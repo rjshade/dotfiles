@@ -1,0 +1,30 @@
+#!/bin/bash
+# vibecoaching-session [PROMPT]
+#
+# Open agy (Antigravity CLI) in ~/src/vibecoaching on my services box in a new
+# Rex session, and show it in the Rex app. PROMPT, if given, is agy's first
+# message. Run by the "agy: vibecoaching on services" Rex action (ctrl+a v)
+# in ~/.config/rex/init.lua.
+set -o errexit
+set -o nounset
+set -o pipefail
+
+prompt=${1:-}
+
+# Rex actions run this with the Rex server's minimal PATH
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+PATH="$PATH:$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
+
+rex=(rex -S services)
+
+# A login shell, so agy's commands get node/npm from mise
+sid=$("${rex[@]}" new vibecoaching -c /home/rjshade/src/vibecoaching --json -- \
+  zsh -lic 'if [[ -n $1 ]]; then exec ~/.local/bin/agy --prompt-interactive "$1"; else exec ~/.local/bin/agy; fi' \
+  agy "$prompt" | jq -r .session_id)
+
+# Bring it to the front in the Rex app, if one is connected
+client=$("${rex[@]}" client ls --json | jq -r '[.clients[] | select(.info.kind == "app")][0].client_id // empty')
+if [[ -n $client ]]; then
+  "${rex[@]}" -C "$client" do session.select session_id="$sid"
+fi
+echo "$sid"
