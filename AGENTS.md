@@ -11,7 +11,7 @@ Guidance for coding agents working in this personal dotfiles repository (`~/.dot
 - **Installer**: `bash ~/.dotfiles/init.sh` (optional `--with-claude`; `DEBUG=1` enables `xtrace`).
 - `init.sh` uses `set -o errexit -o errtrace -o nounset -o pipefail` and must remain **idempotent**.
 - **Platforms**: Must work on Linux, macOS (`Darwin`), and Synology NAS (detected via `/proc/syno_platform`, which only links minimal `zsh` + `tmux` configs and skips package installs).
-- On Linux, `init.sh` installs packages via `apt-get`, removes any distro `neovim` package in favor of the latest GitHub Release tarball in `/opt/nvim`, and installs `flyctl`, `agy`, and `mise` (`node@26`).
+- On Linux, `init.sh` installs packages via `apt-get`, removes any distro `neovim` package in favor of the latest GitHub Release tarball in `/opt/nvim`, does the same for `fzf` (installed to `/usr/local/bin/fzf`, since `zshrc` needs `fzf --zsh` from 0.48+), and installs `flyctl`, `agy`, and `mise` (`node@26`).
 
 ## Layout & Symlinks
 

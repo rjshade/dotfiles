@@ -100,7 +100,34 @@ if [[ $IS_SYNOLOGY == false ]]; then
   if [[ $PLATFORM == "Linux" ]]; then
     $SUDO apt-get update
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-      zsh tmux fzf ripgrep cmake jq git-lfs gh curl tar unzip xz-utils
+      zsh tmux ripgrep cmake jq git-lfs gh curl tar unzip xz-utils
+
+    # Install latest fzf from GitHub Releases: zshrc runs `fzf --zsh`, which
+    # needs 0.48+, and distro packages (Ubuntu 24.04 has 0.44) lag behind
+    case "$(uname -m)" in
+      x86_64) fzf_arch="amd64" ;;
+      aarch64|arm64) fzf_arch="arm64" ;;
+      *) fzf_arch="" ;;
+    esac
+    if [[ -n "$fzf_arch" ]]; then
+      if dpkg -s fzf >/dev/null 2>&1; then
+        $SUDO env DEBIAN_FRONTEND=noninteractive apt-get remove -y fzf
+      fi
+      fzf_latest="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/junegunn/fzf/releases/latest | sed 's|.*/v||')"
+      fzf_current=""
+      if [ -x /usr/local/bin/fzf ]; then
+        fzf_current="$(/usr/local/bin/fzf --version | awk '{print $1}')"
+      fi
+      if [[ -n "$fzf_latest" && "$fzf_current" != "$fzf_latest" ]]; then
+        fzf_tmp="$(mktemp -d)"
+        curl -fsSL "https://github.com/junegunn/fzf/releases/download/v${fzf_latest}/fzf-${fzf_latest}-linux_${fzf_arch}.tar.gz" \
+          | tar -C "$fzf_tmp" -xzf -
+        $SUDO install -m 0755 "${fzf_tmp}/fzf" /usr/local/bin/fzf
+        rm -rf "$fzf_tmp"
+      fi
+    else
+      $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y fzf
+    fi
 
     # Install latest Neovim from GitHub Releases (distro apt packages lag far behind)
     case "$(uname -m)" in
