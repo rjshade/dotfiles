@@ -141,3 +141,9 @@ alias a='agy'
 
 # Claude Code
 alias c='claude'
+
+# Repos: ~/src on my Mac, ~/project on fi-dev servers
+_cd_repo() { if [[ -d ~/src/$1 ]]; then cd ~/src/$1; else cd ~/project/$1; fi }
+alias web='_cd_repo web'
+alias adm='_cd_repo admin'
+alias fw='_cd_repo firmware'
