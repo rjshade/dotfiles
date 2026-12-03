@@ -138,3 +138,6 @@ alias am='gh pr checks --watch && gh pr merge --delete-branch --squash'
 
 # Antigravity
 alias a='agy'
+
+# Claude Code
+alias c='claude'
