@@ -1,0 +1,37 @@
+#!/bin/bash
+# Claude Code PreToolUse hook (Edit|Write|MultiEdit|NotebookEdit): refuse to
+# change files in the main checkout of a repo under ~/src or ~/project, so
+# Claude always works in a git worktree on its own branch. Other repos (like
+# ~/.dotfiles, which is edited on main by design) are not affected.
+#
+# Set CLAUDE_ALLOW_MAIN_CHECKOUT=1 in a session's environment to opt out.
+set -o nounset
+set -o pipefail
+
+[[ ${CLAUDE_ALLOW_MAIN_CHECKOUT:-} == 1 ]] && exit 0
+
+file=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty')
+[[ -z $file ]] && exit 0
+
+# The file may not exist yet: start from its nearest existing directory
+dir=$(dirname "$file")
+while [[ ! -d $dir ]]; do dir=$(dirname "$dir"); done
+
+top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || exit 0
+case $top in
+  "$HOME"/src/* | "$HOME"/project/*) ;;
+  *) exit 0 ;;
+esac
+
+git_dir=$(git -C "$dir" rev-parse --path-format=absolute --git-dir)
+common_dir=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir)
+# In a linked worktree the two differ
+[[ $git_dir != "$common_dir" ]] && exit 0
+
+cat >&2 <<EOF
+$top is a main checkout, and changes are only made in git worktrees.
+Before editing, move this session into a worktree: use the EnterWorktree tool
+(or create one with \`git worktree add\` on a new branch from origin's default
+branch) and make the change there. Don't work around this hook.
+EOF
+exit 2

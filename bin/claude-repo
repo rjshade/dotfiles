@@ -1,0 +1,44 @@
+#!/bin/bash
+# claude-repo REPO [TASK]
+#
+# Open Claude Code on my fi-dev box in a new Rex session, working in its own
+# git worktree and branch of ~/project/REPO (see claude-worktree), and show it
+# in the Rex app. TASK names the branch and worktree; without one it gets a
+# timestamp name. Reusing a TASK reopens its worktree.
+#
+# On the Mac (which has ~/src) it targets the fi-dev Rex host; on the box it
+# uses the local Rex server. Used by the cw/ca shell functions and by the Rex
+# actions in ~/.config/rex/init.lua.
+set -o errexit
+set -o nounset
+set -o pipefail
+
+repo=${1:?usage: claude-repo REPO [TASK]}
+task=${2:-}
+[[ -z $task ]] && task=claude-$(date +%m%d-%H%M%S)
+if [[ ! $task =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "claude-repo: task name may only use letters, digits, . _ and -" >&2
+  exit 2
+fi
+
+# Rex actions run this with the Rex server's minimal PATH
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
+PATH="$PATH:$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
+
+rex=(rex)
+home=$HOME
+if [[ -d $HOME/src ]]; then
+  rex+=(-S fi-dev)
+  home=/home/ubuntu
+fi
+
+label=$repo-$task
+sid=$("${rex[@]}" new "$label" -c "$home/project/$repo" --json -- \
+  "$home/.dotfiles/bin/claude-worktree" "$repo" "$task" | jq -r .session_id)
+
+# Bring it to the front in the Rex app, if one is connected
+client=$("${rex[@]}" client ls --json | jq -r '[.clients[] | select(.info.kind == "app")][0].client_id // empty')
+if [[ -n $client ]]; then
+  "${rex[@]}" -C "$client" do session.select session_id="$sid"
+fi
+echo "$sid"
