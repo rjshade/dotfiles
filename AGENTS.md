@@ -6,7 +6,9 @@ Guidance for coding agents working in this personal dotfiles repository (`~/.dot
 
 **Always commit and push any changes to GitHub (`main`) before finishing.** This repo is an exception to the usual branch + PR rule: commit and push directly to `main`, and do not create branches or PRs here.
 
-**Then update every other machine that uses these dotfiles** (Macs, fi-dev servers, etc.): run `~/.dotfiles/update.sh` (alias `dfu`) on each one. It pulls `main` (stashing and restoring local edits) and re-runs `init.sh`. Never copy files between machines by hand; always go through GitHub. If you can reach a machine (e.g. `ssh fi-dev`), run it there yourself; otherwise tell the user which machines still need `dfu`.
+**Other machines update themselves from GitHub**, so pushing is what delivers a change everywhere. `zsh/zsh.d/9_autoupdate.zsh` makes a new shell check GitHub at most once an hour, in the background; if `main` moved it runs `~/.dotfiles/update.sh --auto`, which pulls (stashing and restoring local edits) and re-runs `init.sh`, and the next shell prints one line saying so. Log: `~/.cache/dotfiles-update.log`. To update a machine right away, run `dfu` (`update.sh`) there. Never copy files between machines by hand; always go through GitHub.
+
+Because `init.sh` runs unattended on every machine after each push, keep it idempotent and non-interactive.
 
 ## Setup & Platform Constraints
 
