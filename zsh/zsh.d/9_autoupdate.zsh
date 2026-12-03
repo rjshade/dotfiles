@@ -20,6 +20,6 @@
   (( EPOCHSECONDS - ${last:-0} < 3600 )) && return
 
   mkdir -p $cache
-  print $EPOCHSECONDS > $stamp
-  ~/.dotfiles/update.sh --auto >>$cache/dotfiles-update.log 2>&1 &!
+  print $EPOCHSECONDS >| $stamp
+  ~/.dotfiles/update.sh --auto >>|$cache/dotfiles-update.log 2>&1 &!
 }
