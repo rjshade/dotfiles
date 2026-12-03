@@ -14,15 +14,7 @@ set -o pipefail
 repo=${1:?usage: claude-repo REPO [PROMPT]}
 prompt=${2:-}
 
-# "Fix the unit labels in YIR!" -> fix-the-unit-labels-in-yir, cut at a word
-# to at most 40 characters
-task=$(printf '%s' "$prompt" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-')
-task=$(sed -E 's/^-+//; s/-+$//' <<<"$task")
-if (( ${#task} > 40 )); then
-  task=${task:0:41}
-  task=${task%-*}
-fi
-[[ -z $task ]] && task=claude-$(date +%m%d-%H%M%S)
+task=$("$(dirname "$0")/task-slug" "$prompt")
 
 # Rex actions run this with the Rex server's minimal PATH
 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"

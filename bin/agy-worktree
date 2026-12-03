@@ -1,0 +1,47 @@
+#!/bin/bash
+# agy-worktree REPO TASK [PROMPT]
+#
+# Start agy (Antigravity CLI) in a git worktree of ~/src/REPO for TASK, at
+# ~/src/worktrees/REPO/TASK on branch TASK, so parallel sessions don't edit
+# the same files. A new worktree branches from the latest origin default
+# branch and gets its own `npm ci`; an existing one is reused. PROMPT, if
+# given, is agy's first message. vibecoaching-session runs this as the
+# command of a new Rex session on the services box.
+set -o errexit
+set -o nounset
+set -o pipefail
+
+repo=${1:?usage: agy-worktree REPO TASK [PROMPT]}
+task=${2:?usage: agy-worktree REPO TASK [PROMPT]}
+prompt=${3:-}
+
+main=$HOME/src/$repo
+wt=$HOME/src/worktrees/$repo/$task
+
+# Clear out worktrees whose work has landed, in the background
+mkdir -p "$HOME/.cache"
+setsid nohup "$HOME/.dotfiles/bin/worktree-prune" \
+  >>"$HOME/.cache/worktree-prune.log" 2>&1 </dev/null &
+
+if [[ ! -d $wt ]]; then
+  echo "Creating worktree $wt"
+  git -C "$main" fetch --quiet origin
+  git -C "$main" remote set-head origin --auto >/dev/null
+  base=$(git -C "$main" symbolic-ref --short refs/remotes/origin/HEAD)
+  if git -C "$main" show-ref --quiet --verify "refs/heads/$task"; then
+    git -C "$main" worktree add "$wt" "$task"
+  else
+    git -C "$main" worktree add --no-track -b "$task" "$wt" "$base"
+  fi
+fi
+
+cd "$wt"
+if [[ -f package-lock.json && ! -d node_modules ]]; then
+  echo "Installing dependencies"
+  npm ci --no-audit --no-fund || echo "npm ci failed; agy can retry it"
+fi
+
+if [[ -n $prompt ]]; then
+  exec "$HOME/.local/bin/agy" --prompt-interactive "$prompt"
+fi
+exec "$HOME/.local/bin/agy"

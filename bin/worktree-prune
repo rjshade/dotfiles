@@ -1,0 +1,61 @@
+#!/bin/bash
+# worktree-prune
+#
+# Delete agent git worktrees (and their branches) of the repos in ~/project
+# and ~/src whose work has landed: the branch's pull request has merged, or
+# (for repos that push straight to main) every commit on the branch is on
+# origin's default branch. A worktree is kept if it has uncommitted changes,
+# commits that haven't landed, or a process (like a Claude or agy session)
+# running in it. claude-worktree and agy-worktree run this in the background
+# on each launch (log: ~/.cache/worktree-prune.log); safe to run by hand.
+# Linux only (it reads /proc).
+set -o nounset
+set -o pipefail
+
+in_use() {
+  local p cwd
+  for p in /proc/[0-9]*/cwd; do
+    cwd=$(readlink "$p" 2>/dev/null) || continue
+    [[ $cwd == "$1" || $cwd == "$1"/* ]] && return 0
+  done
+  return 1
+}
+
+for main in "$HOME"/project/*/ "$HOME"/src/*/; do
+  main=${main%/}
+  [[ -d $main/.git ]] || continue
+  git -C "$main" fetch --quiet origin 2>/dev/null || continue
+  base=$(git -C "$main" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || continue
+
+  git -C "$main" worktree list --porcelain | awk '
+    /^worktree / { wt = substr($0, 10) }
+    /^branch refs\/heads\// { print wt "\t" substr($0, 19) }
+  ' | while IFS=$'\t' read -r wt branch; do
+    # Only agent worktrees (~/src/worktrees/..., .claude/worktrees/...), and
+    # never one on the default branch itself
+    [[ $wt == */worktrees/* && $branch != "${base#origin/}" ]] || continue
+
+    if git -C "$main" merge-base --is-ancestor "$branch" "$base"; then
+      why="on $base"
+    else
+      oid=$(cd "$main" && gh pr list --head "$branch" --state merged \
+        --json headRefOid --jq '.[0].headRefOid // empty' 2>/dev/null)
+      [[ -z $oid ]] && continue
+      if ! git -C "$main" merge-base --is-ancestor "$branch" "$oid" 2>/dev/null; then
+        echo "keep $wt: commits not in the merged PR"; continue
+      fi
+      why="PR merged"
+    fi
+
+    if [[ -n $(git -C "$wt" status --porcelain 2>/dev/null) ]]; then
+      echo "keep $wt: uncommitted changes"; continue
+    fi
+    if in_use "$wt"; then
+      echo "keep $wt: in use"; continue
+    fi
+
+    echo "remove $wt ($branch $why)"
+    git -C "$main" worktree remove --force "$wt"
+    git -C "$main" branch -D "$branch" >/dev/null
+  done
+done

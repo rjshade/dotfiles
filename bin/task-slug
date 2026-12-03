@@ -1,0 +1,16 @@
+#!/bin/bash
+# task-slug PROMPT
+#
+# Print a branch-friendly name for a task from its prompt, cut at a word to at
+# most 40 characters, or a timestamp name if the prompt has no letters or
+# digits: "Fix the unit labels in YIR!" -> fix-the-unit-labels-in-yir.
+set -o nounset
+set -o pipefail
+
+task=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-')
+task=$(sed -E 's/^-+//; s/-+$//' <<<"$task")
+if (( ${#task} > 40 )); then
+  task=${task:0:41}
+  task=${task%-*}
+fi
+echo "${task:-task-$(date +%m%d-%H%M%S)}"
