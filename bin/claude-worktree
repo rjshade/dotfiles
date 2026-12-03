@@ -3,8 +3,9 @@
 #
 # Start Claude Code in a git worktree of ~/project/REPO (or ~/src/REPO) for
 # TASK, at ~/project/worktrees/REPO/TASK on branch TASK. A new worktree
-# branches from the latest origin default branch and gets its own
-# `yarn install`; an existing one is reused, so the same TASK resumes it.
+# branches from the latest origin default branch; an existing one is reused,
+# so the same TASK resumes it. Dependencies aren't installed up front: Claude
+# runs `yarn install` when it first needs to run something (lint, tsc, tests).
 # claude-repo runs this as the command of a new Rex session.
 set -o errexit
 set -o nounset
@@ -35,10 +36,4 @@ if [[ ! -d $wt ]]; then
 fi
 
 cd "$wt"
-if [[ -f package.json && ! -d node_modules ]]; then
-  echo "Installing dependencies"
-  if command -v mise >/dev/null; then eval "$(mise activate bash --shims)"; fi
-  yarn install || echo "yarn install failed; Claude can retry it"
-fi
-
 exec claude -n "$repo-$task"
