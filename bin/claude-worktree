@@ -17,6 +17,11 @@ main=$HOME/project/$repo
 [[ -d $main ]] || main=$HOME/src/$repo
 wt=$(dirname "$main")/worktrees/$repo/$task
 
+# Clear out worktrees whose PRs have merged, in the background
+mkdir -p "$HOME/.cache"
+setsid nohup "$HOME/.dotfiles/bin/claude-worktree-prune" \
+  >>"$HOME/.cache/claude-worktree-prune.log" 2>&1 </dev/null &
+
 if [[ ! -d $wt ]]; then
   echo "Creating worktree $wt"
   git -C "$main" fetch --quiet origin
