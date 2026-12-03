@@ -79,7 +79,7 @@ export PATH=~/bin:$PATH
 # python/pip path
 export PATH=~/.local/bin:$PATH
 
-# node is managed via nvm (see ~/.zshrc)
+# node is managed via mise (see ~/.zshrc)
 
 # ------------------------------------------------------------------------------
 # ZSH options

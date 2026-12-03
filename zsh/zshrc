@@ -17,5 +17,9 @@ fi
 source ~/.zsh/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh
 
 
-# Local user binaries (agy, flyctl, etc.)
+# Local user binaries (agy, flyctl, mise, etc.)
 export PATH="$HOME/.local/bin:$HOME/.fly/bin:$PATH"
+
+if command -v mise &> /dev/null; then
+  eval "$(mise activate zsh)"
+fi

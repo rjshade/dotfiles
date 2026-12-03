@@ -96,7 +96,7 @@ if [[ $IS_SYNOLOGY == false ]]; then
   if [[ $PLATFORM == "Linux" ]]; then
     $SUDO apt-get update
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-      zsh tmux fzf ripgrep cmake jq git-lfs gh curl tar unzip xz-utils nodejs npm
+      zsh tmux fzf ripgrep cmake jq git-lfs gh curl tar unzip xz-utils
 
     # Install latest Neovim from GitHub Releases (distro apt packages lag far behind)
     case "$(uname -m)" in
@@ -138,6 +138,15 @@ if [[ $IS_SYNOLOGY == false ]]; then
   # Install Antigravity CLI (agy) if missing
   if ! command -v agy >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/agy" ]; then
     curl -fsSL https://antigravity.google/cli/install.sh | bash
+  fi
+
+  # Install mise and Node.js 26 if missing
+  if ! command -v mise >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/mise" ]; then
+    curl -fsSL https://mise.run | sh
+  fi
+  MISE_BIN="$(command -v mise || echo "$HOME/.local/bin/mise")"
+  if [ -x "$MISE_BIN" ]; then
+    "$MISE_BIN" use --global node@26
   fi
 
   # Set zsh as default shell if it isn't already
