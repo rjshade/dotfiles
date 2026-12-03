@@ -76,6 +76,10 @@ if [[ $IS_SYNOLOGY == false ]]; then
   link_dotfile "$DOTFILES_DIR/gitignore" ~/.gitignore
   link_dotfile "$DOTFILES_DIR/ripgreprc" ~/.ripgreprc
   link_dotfile "$DOTFILES_DIR/gitconfig" ~/.gitconfig
+
+  mkdir -p ~/.gemini/antigravity-cli
+  link_dotfile "$DOTFILES_DIR/gemini/antigravity-cli/settings.json" ~/.gemini/antigravity-cli/settings.json
+  link_dotfile "$DOTFILES_DIR/gemini/antigravity-cli/title.sh" ~/.gemini/antigravity-cli/title.sh
 fi
 
 if find "$backup_dir" -mindepth 1 -print -quit | grep -q .; then

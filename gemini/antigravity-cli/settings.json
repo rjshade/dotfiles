@@ -1,0 +1,18 @@
+{
+  "allowNonWorkspaceAccess": true,
+  "model": "Gemini 4 Hydrogen (Medium)",
+  "permissions": {
+    "allow": [
+      "command(./deploy.sh)"
+    ]
+  },
+  "title": {
+    "type": "command",
+    "command": "~/.gemini/antigravity-cli/title.sh",
+    "enabled": true
+  },
+  "trustedWorkspaces": [
+    "/home/rjshade/src/vibecoaching",
+    "/home/rjshade/.dotfiles"
+  ]
+}

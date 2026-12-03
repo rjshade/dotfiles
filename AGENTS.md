@@ -26,6 +26,8 @@ Edits in this repo affect the live environment immediately when symlinked:
 | `gitconfig` | `~/.gitconfig` | Skipped on Synology |
 | `gitignore` | `~/.gitignore` | Skipped on Synology |
 | `ripgreprc` | `~/.ripgreprc` | Skipped on Synology |
+| `gemini/antigravity-cli/settings.json` | `~/.gemini/antigravity-cli/settings.json` | Skipped on Synology |
+| `gemini/antigravity-cli/title.sh` | `~/.gemini/antigravity-cli/title.sh` | Skipped on Synology |
 
 ## Architecture & Conventions
 

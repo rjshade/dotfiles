@@ -30,8 +30,10 @@ tmux configs are installed.
 | `tmux.conf`      | `~/.tmux.conf`      |
 | `nvim/`          | `~/.config/nvim`    |
 | `gitconfig`      | `~/.gitconfig`      |
-| `gitignore`      | `~/.gitignore`      |
-| `ripgreprc`      | `~/.ripgreprc`      |
+| `gitignore`                       | `~/.gitignore`                              |
+| `ripgreprc`                       | `~/.ripgreprc`                              |
+| `gemini/antigravity-cli/settings.json` | `~/.gemini/antigravity-cli/settings.json` |
+| `gemini/antigravity-cli/title.sh` | `~/.gemini/antigravity-cli/title.sh`        |
 
 ## Machine-specific overrides
 
