@@ -17,5 +17,5 @@ fi
 source ~/.zsh/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh
 
 
-# Added by Antigravity CLI installer
-export PATH="/Users/robbie/.local/bin:$PATH"
+# Local user binaries (agy, flyctl, etc.)
+export PATH="$HOME/.local/bin:$HOME/.fly/bin:$PATH"

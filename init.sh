@@ -96,7 +96,7 @@ if [[ $IS_SYNOLOGY == false ]]; then
   if [[ $PLATFORM == "Linux" ]]; then
     $SUDO apt-get update
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-      zsh tmux fzf ripgrep cmake jq git-lfs curl tar unzip xz-utils nodejs npm
+      zsh tmux fzf ripgrep cmake jq git-lfs gh curl tar unzip xz-utils nodejs npm
 
     # Install latest Neovim from GitHub Releases (distro apt packages lag far behind)
     case "$(uname -m)" in
@@ -127,7 +127,17 @@ if [[ $IS_SYNOLOGY == false ]]; then
       $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y neovim
     fi
   elif [[ $PLATFORM == "Darwin" ]]; then
-    brew install tmux nvim fzf ripgrep cmake jq git-lfs
+    brew install tmux nvim fzf ripgrep cmake jq git-lfs gh flyctl
+  fi
+
+  # Install flyctl on Linux if missing
+  if [[ $PLATFORM == "Linux" ]] && ! command -v flyctl >/dev/null 2>&1 && [ ! -x "$HOME/.fly/bin/flyctl" ]; then
+    curl -L https://fly.io/install.sh | sh
+  fi
+
+  # Install Antigravity CLI (agy) if missing
+  if ! command -v agy >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/agy" ]; then
+    curl -fsSL https://antigravity.google/cli/install.sh | bash
   fi
 
   # Set zsh as default shell if it isn't already
