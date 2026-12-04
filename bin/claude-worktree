@@ -38,4 +38,4 @@ if [[ ! -d $wt ]]; then
 fi
 
 cd "$wt"
-exec claude -n "$repo-$task" ${prompt:+"$prompt"}
+exec claude ${prompt:+"$prompt"}
