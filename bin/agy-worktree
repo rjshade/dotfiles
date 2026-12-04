@@ -35,6 +35,19 @@ if [[ ! -d $wt ]]; then
   fi
 fi
 
+# Trust the worktree up front, so agy doesn't ask "Do you trust the contents
+# of this project?" for each new one, and forget worktrees that are gone
+settings=$HOME/.gemini/antigravity-cli/settings.json
+if [[ -f $settings ]]; then
+  live=$(printf '%s\n' "$HOME"/src/worktrees/*/*)
+  jq --arg prefix "$HOME/src/worktrees/" --arg live "$live" '
+    .trustedWorkspaces = ([(.trustedWorkspaces // [])[] |
+      select(startswith($prefix) | not)] + ($live | split("\n")) | unique)
+  ' "$settings" >"$settings.tmp"
+  chmod 600 "$settings.tmp"
+  mv "$settings.tmp" "$settings"
+fi
+
 cd "$wt"
 if [[ -f package-lock.json && ! -d node_modules ]]; then
   echo "Installing dependencies"
