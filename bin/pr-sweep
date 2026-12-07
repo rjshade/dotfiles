@@ -8,8 +8,9 @@
 #
 # A PR is left alone when:
 # - its last commit is under 20 minutes old (someone is probably working on it),
-# - the worktree for its branch has a running process, uncommitted changes, an
-#   unfinished rebase or unpushed commits,
+# - the worktree for its branch has uncommitted changes, an unfinished rebase
+#   or unpushed commits (a session left open in a clean worktree doesn't
+#   count, so it can find its branch rebased when I come back to it),
 # - the last run couldn't finish it. It is picked up again once it gets a new
 #   commit or review comment (state: ~/.local/state/pr-sweep/*.stuck; delete
 #   the file to retry sooner).
@@ -92,9 +93,7 @@ in_use() {
 busy() {
   local wt=$1
   [[ -d $wt ]] || return 1
-  if in_use "$wt"; then
-    echo "a process is running in $wt"
-  elif [[ -n $(git -C "$wt" status --porcelain) ]]; then
+  if [[ -n $(git -C "$wt" status --porcelain) ]]; then
     echo "uncommitted changes in $wt"
   elif [[ -d $(git -C "$wt" rev-parse --git-path rebase-merge) || -d $(git -C "$wt" rev-parse --git-path rebase-apply) ]]; then
     echo "unfinished rebase in $wt"
@@ -175,8 +174,9 @@ while IFS=$'\t' read -r -u 3 owner repo number branch mergeable threads age kind
     --disallowedTools 'Bash(gh pr merge:*)' 'Bash(gh pr close:*)' 'Bash(yarn cdk:*)') >"$log" 2>&1 </dev/null
   rc=$?
 
-  # Leave the branch free for `gh pr checkout` elsewhere
-  busy "$wt" >/dev/null || git -C "$wt" switch --quiet --detach
+  # Leave the branch free for `gh pr checkout` elsewhere, unless a session is
+  # still open on it
+  busy "$wt" >/dev/null || in_use "$wt" || git -C "$wt" switch --quiet --detach
 
   if (( rc != 0 && rc != 124 )); then
     say "claude exited $rc on $pr; the next sweep tries again"; continue
