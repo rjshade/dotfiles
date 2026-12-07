@@ -1,0 +1,199 @@
+#!/bin/bash
+# pr-sweep [--dry-run]
+#
+# Keep my open pull requests mergeable without me asking. Finds my open,
+# non-draft PRs that have merge conflicts or unresolved review threads and, for
+# each one whose repo is checked out in ~/project, runs Claude Code's /pr-fix
+# skill headless in a worktree on the PR's branch, one PR at a time.
+#
+# A PR is left alone when:
+# - its last commit is under 20 minutes old (someone is probably working on it),
+# - the worktree for its branch has a running process, uncommitted changes, an
+#   unfinished rebase or unpushed commits,
+# - the last run couldn't finish it. It is picked up again once it gets a new
+#   commit or review comment (state: ~/.local/state/pr-sweep/*.stuck; delete
+#   the file to retry sooner).
+#
+# --dry-run prints what would happen to each PR and changes nothing.
+#
+# Runs from cron on fi-dev:
+#   */30 * * * * $HOME/.dotfiles/bin/pr-sweep >>$HOME/.cache/pr-sweep.log 2>&1
+# Each Claude run's output goes to ~/.local/state/pr-sweep/logs/.
+# Linux only (it reads /proc).
+set -o nounset
+set -o pipefail
+
+dry_run=
+[[ ${1:-} == --dry-run ]] && dry_run=1
+
+# cron's PATH has neither mise's node nor ~/.local/bin
+PATH="$HOME/.local/share/mise/installs/node/26/bin:$HOME/.local/bin:$PATH"
+
+state=$HOME/.local/state/pr-sweep
+mkdir -p "$state/logs"
+
+if [[ -z $dry_run ]]; then
+  # A sweep can outlast the cron interval
+  exec 9>"$state/lock"
+  flock -n 9 || exit 0
+fi
+
+say() { echo "$(date '+%F %T') $*"; }
+skip() { [[ -n $dry_run ]] && say "skip $*"; return 0; }
+
+unattended="Nobody is watching this run, so don't ask questions or wait for \
+answers. Where the skill says to ask the user (an ambiguous conflict, a \
+judgment-call comment, a CI failure unrelated to the branch), leave that part \
+alone: abort an unfinished rebase rather than push a guess, and leave the \
+thread unresolved. If you leave anything unfinished and a Slack tool is \
+available, send a Slack DM to yourself (the Slack user you're connected as) \
+with the PR link and what needs me."
+
+query='
+query {
+  viewer {
+    pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes {
+        number isDraft mergeable isCrossRepository headRefName headRefOid
+        repository { name owner { login } }
+        commits(last: 1) { nodes { commit { committedDate } } }
+        reviewThreads(first: 100) { nodes { id isResolved comments(last: 1) { nodes { id } } } }
+      }
+    }
+  }
+}'
+
+# One line per open PR: owner, repo, number, branch, mergeable, unresolved
+# thread count, seconds since the last commit, draft|fork|ok, and a signature
+# that changes with every new commit or review comment
+list_prs() {
+  gh api graphql -f query="$query" --jq '
+    .data.viewer.pullRequests.nodes[]
+    | [.reviewThreads.nodes[] | select(.isResolved | not)] as $open
+    | [ .repository.owner.login, .repository.name, .number, .headRefName, .mergeable,
+        ($open | length),
+        (now - (.commits.nodes[0].commit.committedDate | fromdateiso8601) | floor),
+        (if .isDraft then "draft" elif .isCrossRepository then "fork" else "ok" end),
+        .headRefOid + "/" + ([$open[] | .id + ":" + (.comments.nodes[0].id // "")] | sort | join(","))
+      ]
+    | @tsv'
+}
+
+in_use() {
+  local p cwd
+  for p in /proc/[0-9]*/cwd; do
+    cwd=$(readlink "$p" 2>/dev/null) || continue
+    [[ $cwd == "$1" || $cwd == "$1"/* ]] && return 0
+  done
+  return 1
+}
+
+# Why worktree $1 can't be taken over, if it can't
+busy() {
+  local wt=$1
+  [[ -d $wt ]] || return 1
+  if in_use "$wt"; then
+    echo "a process is running in $wt"
+  elif [[ -n $(git -C "$wt" status --porcelain) ]]; then
+    echo "uncommitted changes in $wt"
+  elif [[ -d $(git -C "$wt" rev-parse --git-path rebase-merge) || -d $(git -C "$wt" rev-parse --git-path rebase-apply) ]]; then
+    echo "unfinished rebase in $wt"
+  else
+    return 1
+  fi
+}
+
+# Put worktree $2 of repo $1 on branch $3 at origin's tip
+checkout() {
+  local main=$1 wt=$2 branch=$3
+  if [[ ! -d $wt ]]; then
+    git -C "$main" worktree add --quiet --detach "$wt" "origin/$branch" || return 1
+  fi
+  if git -C "$main" show-ref --quiet --verify "refs/heads/$branch"; then
+    git -C "$wt" switch --quiet "$branch" || return 1
+  else
+    git -C "$wt" switch --quiet --no-track -c "$branch" "origin/$branch" || return 1
+  fi
+  git -C "$wt" branch --quiet --set-upstream-to "origin/$branch" || return 1
+  git -C "$wt" merge --quiet --ff-only "origin/$branch"
+}
+
+list_prs >"$state/prs.tsv" || { say "listing pull requests failed"; exit 1; }
+
+if [[ -z $dry_run ]]; then
+  find "$state/logs" -type f -mtime +14 -delete
+  for f in "$state"/*.stuck; do
+    [[ -e $f ]] || continue
+    name=$(basename "$f" .stuck)
+    awk -F'\t' -v n="$name" '$1 "-" $2 "-" $3 == n { found = 1 } END { exit !found }' "$state/prs.tsv" || rm -f "$f"
+  done
+fi
+
+while IFS=$'\t' read -r -u 3 owner repo number branch mergeable threads age kind sig; do
+  [[ $mergeable == CONFLICTING || $threads -gt 0 ]] || continue
+  pr="$owner/$repo#$number"
+  what="$mergeable, $threads unresolved threads"
+
+  [[ $kind == ok ]] || { skip "$pr: $kind"; continue; }
+  main=$HOME/project/$repo
+  url=$(git -C "$main" remote get-url origin 2>/dev/null)
+  [[ $url =~ [/:]$owner/$repo(\.git)?$ ]] || { skip "$pr: no checkout in ~/project"; continue; }
+  (( age >= 1200 )) || { skip "$pr: last commit is $((age / 60)) minutes old"; continue; }
+  stuck=$state/$owner-$repo-$number.stuck
+  if [[ -f $stuck && $(<"$stuck") == "$sig" ]]; then
+    skip "$pr: no new commit or comment since the last run left it unfinished"; continue
+  fi
+
+  # Use the worktree that already has the branch, or pr-fix-NUMBER
+  wt=$(git -C "$main" worktree list --porcelain | awk -v b="branch refs/heads/$branch" '
+    /^worktree / { wt = substr($0, 10) } $0 == b { print wt }')
+  wt=${wt:-$(dirname "$main")/worktrees/$repo/pr-fix-$number}
+  [[ $wt != "$main" ]] || { skip "$pr: branch is checked out in the main checkout"; continue; }
+  if why=$(busy "$wt"); then skip "$pr: $why"; continue; fi
+
+  if ! git -C "$main" fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch"; then
+    say "skip $pr: fetching $branch failed"; continue
+  fi
+  if [[ -n $(git -C "$main" rev-list -1 "origin/$branch..refs/heads/$branch" 2>/dev/null) ]]; then
+    skip "$pr: local branch has commits that aren't pushed"; continue
+  fi
+
+  if [[ -n $dry_run ]]; then
+    say "would fix $pr ($what) in $wt"; continue
+  fi
+
+  if ! checkout "$main" "$wt" "$branch"; then
+    say "skip $pr: couldn't check out $branch in $wt"; continue
+  fi
+
+  log=$state/logs/$owner-$repo-$number-$(date +%m%d-%H%M).log
+  say "fix $pr ($what) in $wt, output in $log"
+  (cd "$wt" && timeout 60m claude -p "/pr-fix $number $unattended" \
+    --allowedTools 'Bash(git:*)' 'Bash(gh pr:*)' 'Bash(gh api:*)' 'Bash(gh run:*)' 'Bash(gh repo view:*)' \
+      'Bash(yarn:*)' Edit Write \
+      mcp__claude_ai_Slack__slack_send_message mcp__claude_ai_Slack__slack_read_user_profile \
+    --disallowedTools 'Bash(gh pr merge:*)' 'Bash(gh pr close:*)' 'Bash(yarn cdk:*)') >"$log" 2>&1 </dev/null
+  rc=$?
+
+  # Leave the branch free for `gh pr checkout` elsewhere
+  busy "$wt" >/dev/null || git -C "$wt" switch --quiet --detach
+
+  if (( rc != 0 && rc != 124 )); then
+    say "claude exited $rc on $pr; the next sweep tries again"; continue
+  fi
+
+  # GitHub works out mergeability again after a push
+  for _ in {1..9}; do
+    row=$(list_prs | awk -F'\t' -v o="$owner" -v r="$repo" -v n="$number" '$1 == o && $2 == r && $3 == n')
+    [[ $(cut -f5 <<<"$row") == UNKNOWN ]] || break
+    sleep 20
+  done
+  IFS=$'\t' read -r _ _ _ _ mergeable threads _ _ sig <<<"$row"
+  if [[ -n $row && ( $mergeable == CONFLICTING || $threads -gt 0 ) ]]; then
+    echo "$sig" >"$stuck"
+    say "left $pr unfinished ($mergeable, $threads unresolved threads); waiting for a new commit or comment"
+  else
+    rm -f "$stuck"
+    say "fixed $pr"
+  fi
+done 3<"$state/prs.tsv"
