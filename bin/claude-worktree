@@ -12,6 +12,10 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
+# Rex closes the window as soon as this exits, so on failure keep it open
+# long enough to read the error
+trap 'echo "claude-worktree failed; press Enter to close"; read -r' ERR
+
 repo=${1:?usage: claude-worktree REPO TASK}
 task=${2:?usage: claude-worktree REPO TASK [PROMPT]}
 prompt=${3:-}
@@ -19,11 +23,6 @@ prompt=${3:-}
 main=$HOME/project/$repo
 [[ -d $main ]] || main=$HOME/src/$repo
 wt=$(dirname "$main")/worktrees/$repo/$task
-
-# Clear out worktrees whose work has landed, in the background
-mkdir -p "$HOME/.cache"
-setsid nohup "$HOME/.dotfiles/bin/worktree-prune" \
-  >>"$HOME/.cache/worktree-prune.log" 2>&1 </dev/null &
 
 if [[ ! -d $wt ]]; then
   echo "Creating worktree $wt"
@@ -36,6 +35,13 @@ if [[ ! -d $wt ]]; then
     git -C "$main" worktree add --no-track -b "$task" "$wt" "$base"
   fi
 fi
+
+# Clear out worktrees whose work has landed, in the background. Only now:
+# its own git fetch would race the one above and fail it with "cannot lock
+# ref 'refs/remotes/origin/main'".
+mkdir -p "$HOME/.cache"
+setsid nohup "$HOME/.dotfiles/bin/worktree-prune" \
+  >>"$HOME/.cache/worktree-prune.log" 2>&1 </dev/null &
 
 cd "$wt"
 exec claude ${prompt:+"$prompt"}
