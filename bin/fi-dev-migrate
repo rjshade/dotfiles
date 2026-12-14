@@ -19,7 +19,7 @@
 # each other. FROM is left as it was: its sessions keep running until you stop
 # the server. Sessions whose label already exists on TO are skipped, so it's
 # safe to run again. A session with a busy Claude is skipped unless --force,
-# since its copy would miss whatever it does next.
+# since its copy would miss whatever it does next; the script then exits 3.
 set -o errexit
 set -o nounset
 set -o pipefail
@@ -180,6 +180,7 @@ if [[ -z $dry_run ]]; then
 fi
 n=0
 moved=()
+left_behind=()
 for sid in $(rex_from ls --json | jq -r '.sessions[].session_id'); do
   view=$(rex_from session inspect "$sid" --json)
   label=$(jq -r .label <<<"$view")
@@ -214,6 +215,7 @@ for sid in $(rex_from ls --json | jq -r '.sessions[].session_id'); do
   [[ ${#plan[@]} -gt 0 ]] || { log "$label: no terminals, skipped"; continue; }
   if [[ -n $busy && -z $force ]]; then
     log "$label: Claude is still working; skipped (wait for it, or pass --force)"
+    left_behind+=("$label")
     continue
   fi
 
@@ -270,3 +272,5 @@ elif [[ ${#moved[@]} -gt 0 ]]; then
   log "Opened on $to: ${moved[*]}"
   log "They're still running on $from too. Once you're happy, stop it: fi-dev stop (or terminate) for $from."
 fi
+# Exit 3 when a session stayed behind, so a caller doesn't stop FROM under it
+[[ ${#left_behind[@]} -eq 0 ]] || { log "Left on $from: ${left_behind[*]}"; exit 3; }

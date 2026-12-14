@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# fi-dev-upgrade: move to a new fi-dev server from the latest AMI.
+#
+# 1. Starts a new server under a temporary name (fi-dev start --name next)
+# 2. Moves your Rex sessions onto it (fi-dev-migrate)
+# 3. Swaps names, so the new server is fi-dev and the old one fi-dev-next
+# 4. Puts the old server to sleep, closing its copies of the sessions
+#
+# If a session is left behind (Claude still working on it), the old server is
+# left running; run fi-dev-migrate fi-dev-next fi-dev again once it's done,
+# then fi-dev stop --name next.
+#
+# The Rex app can't be switched to the new server from the command line, so
+# open the host fi-dev in the app afterwards.
+set -o errexit -o nounset -o pipefail
+
+tmp=next
+log() { printf '\n==> %s\n' "$*" >&2; }
+
+fi-dev rename --help >/dev/null 2>&1 || {
+  echo "This needs a fi-dev with the rename command (npm install -g @barkinglabs/fi-dev)." >&2
+  exit 1
+}
+if fi-dev list 2>/dev/null | awk -v n="$tmp" '$2 == n && $4 != "terminated" { f = 1 } END { exit !f }'; then
+  echo "You already have a server called $tmp (fi-dev-$tmp). Terminate it first: fi-dev terminate --name $tmp" >&2
+  exit 1
+fi
+
+log "Starting a new server from the latest AMI"
+fi-dev start --name "$tmp"
+
+log "Moving sessions from fi-dev to fi-dev-$tmp"
+status=0
+fi-dev-migrate fi-dev "fi-dev-$tmp" || status=$?
+[[ $status -eq 0 || $status -eq 3 ]] || exit "$status"
+
+log "Making the new server fi-dev"
+fi-dev rename "$tmp" default --swap
+
+if [[ $status -eq 3 ]]; then
+  log "Some sessions are still on the old server (now fi-dev-$tmp), so it's left running."
+  echo "Once they're done: fi-dev-migrate fi-dev-$tmp fi-dev, then fi-dev stop --name $tmp" >&2
+else
+  log "Putting the old server (now fi-dev-$tmp) to sleep"
+  fi-dev stop --name "$tmp"
+  echo "Once you're happy with the new one: fi-dev terminate --name $tmp" >&2
+fi
+
+log "Done. In the Rex app, open the host fi-dev (quit and reopen the app if it still shows the old sessions)."
