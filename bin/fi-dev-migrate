@@ -1,0 +1,217 @@
+#!/bin/bash
+# fi-dev-migrate [--dry-run] [--force] FROM TO [SESSION...]
+#
+# Move Rex sessions from one fi-dev server to another, e.g. onto a new server
+# from the latest AMI: `fi-dev start --name next`, then
+# `fi-dev-migrate fi-dev fi-dev-next`. FROM and TO are Rex host labels, which
+# fi-dev makes the same as the servers' ssh aliases.
+#
+# For each terminal in each session (all sessions, or the SESSIONs named), it
+# copies the git worktree the terminal is in (branch, unpushed commits,
+# uncommitted changes and untracked files, but not node_modules) and the
+# transcript of the Claude Code session running there, then opens a session
+# with the same label on TO that resumes it (`claude --resume <id>`) in the
+# same directory. Terminals without Claude open a shell there.
+#
+# Data goes FROM -> this machine -> TO over ssh, since the servers can't reach
+# each other. FROM is left as it was: its sessions keep running until you stop
+# the server. Sessions whose label already exists on TO are skipped, so it's
+# safe to run again. A session with a busy Claude is skipped unless --force,
+# since its copy would miss whatever it does next.
+set -o errexit
+set -o nounset
+set -o pipefail
+
+usage() {
+  sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2
+  exit 2
+}
+
+dry_run=
+force=
+while [[ $# -gt 0 && $1 == --* ]]; do
+  case $1 in
+    --dry-run) dry_run=1 ;;
+    --force) force=1 ;;
+    *) usage ;;
+  esac
+  shift
+done
+[[ $# -ge 2 ]] || usage
+from=$1 to=$2
+shift 2
+only=("$@")
+
+rex_from() { rex -S "$from" --timeout 90s "$@"; }
+rex_to() { rex -S "$to" --timeout 90s "$@"; }
+log() { printf '%s\n' "$*" >&2; }
+
+# Run on FROM: pack the worktree around CWD and Claude session UUID into a
+# .tgz on stdout
+read -r -d '' EXPORT <<'EOF' || true
+set -o errexit -o nounset -o pipefail
+cwd=$1 uuid=$2
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+: >"$out/meta"
+if top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null); then
+  main=$(dirname "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)")
+  head=$(git -C "$top" rev-parse HEAD)
+  branch=$(git -C "$top" symbolic-ref -q --short HEAD || true)
+  # A commit of the tracked changes, staged and not, without touching them
+  wip=$(git -C "$top" stash create || true)
+  printf 'top=%q\nmain=%q\nhead=%q\nbranch=%q\nwip=%q\n' "$top" "$main" "$head" "$branch" "$wip" >>"$out/meta"
+  if [[ $top == "$main" ]]; then
+    [[ -z $wip ]] || echo "  $top is a main checkout with uncommitted changes; they stay on the old server" >&2
+  else
+    # Bundle only what GitHub doesn't have: the new server fetches the rest
+    if [[ -n $(git -C "$top" rev-list -n1 "$head" $wip --not --remotes=origin) ]]; then
+      ref=refs/fi-dev-migrate/$$
+      git -C "$top" update-ref "$ref-head" "$head"
+      [[ -z $wip ]] || git -C "$top" update-ref "$ref-wip" "$wip"
+      git -C "$top" bundle create -q "$out/repo.bundle" "$ref-head" ${wip:+"$ref-wip"} --not --remotes=origin
+      git -C "$top" update-ref -d "$ref-head"
+      [[ -z $wip ]] || git -C "$top" update-ref -d "$ref-wip"
+    fi
+    git -C "$top" ls-files -z --others --exclude-standard |
+      tar -C "$top" --null -T - -cf "$out/untracked.tar"
+  fi
+fi
+if [[ -n $uuid ]]; then
+  cd ~
+  shopt -s nullglob
+  files=(.claude/projects/*/"$uuid".jsonl .claude/projects/*/"$uuid" .claude/file-history/"$uuid" .claude/todos/"$uuid"*)
+  [[ ${#files[@]} -eq 0 ]] || tar -cf "$out/claude.tar" "${files[@]}"
+fi
+tar -C "$out" -czf - .
+EOF
+
+# Run on TO: unpack a .tgz from EXPORT at PATH, then delete it
+read -r -d '' IMPORT <<'EOF' || true
+set -o errexit -o nounset -o pipefail
+d=$(mktemp -d)
+trap 'rm -rf "$d" "$1"' EXIT
+tar -C "$d" -xzf "$1"
+top= main= head= branch= wip=
+source "$d/meta"
+if [[ -n $top && $top != "$main" ]]; then
+  if [[ -e $top ]]; then
+    echo "  $top already exists here; left as it is" >&2
+  else
+    [[ -d $main ]] || { echo "  no $main on this server" >&2; exit 1; }
+    git -C "$main" fetch -q origin
+    if [[ -f $d/repo.bundle ]]; then
+      git -C "$main" fetch -q "$d/repo.bundle" 'refs/fi-dev-migrate/*:refs/fi-dev-migrate/*'
+    fi
+    mkdir -p "$(dirname "$top")"
+    if [[ -n $branch ]] && ! git -C "$main" show-ref -q --verify "refs/heads/$branch"; then
+      git -C "$main" worktree add -q --no-track -b "$branch" "$top" "$head"
+    else
+      [[ -z $branch ]] || echo "  branch $branch already exists here; $top is on $head, detached" >&2
+      git -C "$main" worktree add -q --detach "$top" "$head"
+    fi
+    if [[ -n $wip ]]; then
+      git -C "$top" stash apply -q --index "$wip" 2>/dev/null || git -C "$top" stash apply -q "$wip"
+    fi
+    [[ ! -f $d/untracked.tar ]] || tar -C "$top" -xf "$d/untracked.tar"
+    git -C "$main" for-each-ref --format='%(refname)' refs/fi-dev-migrate/ |
+      while read -r ref; do git -C "$main" update-ref -d "$ref"; done
+  fi
+fi
+# Never overwrite a transcript: one already here may have moved on
+[[ ! -f $d/claude.tar ]] || tar -C ~ --skip-old-files -xf "$d/claude.tar"
+EOF
+
+for host in "$from" "$to"; do
+  ssh -o BatchMode=yes "$host" true || { log "can't ssh to $host"; exit 1; }
+  rex -S "$host" --timeout 90s ls >/dev/null || { log "can't reach Rex on $host"; exit 1; }
+done
+
+existing=$(rex_to ls --json | jq -r '.sessions[].label')
+n=0
+moved=()
+for sid in $(rex_from ls --json | jq -r '.sessions[].session_id'); do
+  view=$(rex_from session inspect "$sid" --json)
+  label=$(jq -r .label <<<"$view")
+  if [[ ${#only[@]} -gt 0 ]] && ! printf '%s\n' "${only[@]}" | grep -qxF -- "$label"; then
+    continue
+  fi
+  if grep -qxF -- "$label" <<<"$existing"; then
+    log "$label: already on $to, skipped"
+    continue
+  fi
+
+  # One line per terminal: window index, cwd, Claude session UUID, resume
+  # command as JSON
+  plan=()
+  busy=
+  w=0
+  for wid in $(jq -r '.windows[].window_id' <<<"$view"); do
+    for b in $(jq -r --arg w "$wid" '.windows[] | select(.window_id == $w) | .layers[] | select(.kind == "tiled")
+        | .blocks[] | select(.creator_name == "com.superlogical.terminal") | .block_id' <<<"$view"); do
+      cwd=$(rex_from block call -b "$b" process | jq -r '.foreground.cwd // .child.cwd // .home')
+      record=$(rex_from block call -b "$b" program_resume_records |
+        jq -c '[.records[] | select(.chosen and .trusted)][0] // {}')
+      cmd=$(jq -c '.command // []' <<<"$record")
+      uuid=$(jq -r 'if .rule == "claude" then .command[2] else "" end' <<<"$record")
+      if rex_from block call -b "$b" program_status | jq -e '[.records[] | select(.state == "working")] | length > 0' >/dev/null; then
+        busy=1
+      fi
+      plan+=("$w"$'\t'"$cwd"$'\t'"$uuid"$'\t'"$cmd")
+    done
+    w=$((w + 1))
+  done
+  [[ ${#plan[@]} -gt 0 ]] || { log "$label: no terminals, skipped"; continue; }
+  if [[ -n $busy && -z $force ]]; then
+    log "$label: Claude is still working; skipped (wait for it, or pass --force)"
+    continue
+  fi
+
+  log "$label:"
+  for line in "${plan[@]}"; do
+    IFS=$'\t' read -r _ cwd uuid cmd <<<"$line"
+    log "  $cwd  $(jq -r 'join(" ")' <<<"$cmd")"
+  done
+  [[ -z $dry_run ]] || continue
+
+  for line in "${plan[@]}"; do
+    IFS=$'\t' read -r _ cwd uuid _ <<<"$line"
+    n=$((n + 1))
+    tmp=/tmp/fi-dev-migrate-$$-$n.tgz
+    # shellcheck disable=SC2029 # $tmp is meant to expand here
+    ssh -o BatchMode=yes "$from" bash -s -- "$(printf %q "$cwd")" "$(printf %q "$uuid")" <<<"$EXPORT" |
+      ssh -o BatchMode=yes "$to" "cat >$tmp"
+    # shellcheck disable=SC2029
+    ssh -o BatchMode=yes "$to" bash -s -- "$tmp" <<<"$IMPORT"
+  done
+
+  # Recreate the session's windows and splits, each terminal in its directory
+  # (or home, if that didn't come across) running its resume command
+  new_sid=
+  last_w=
+  for line in "${plan[@]}"; do
+    IFS=$'\t' read -r w cwd _ cmd <<<"$line"
+    # shellcheck disable=SC2029
+    ssh -o BatchMode=yes "$to" "test -d $(printf %q "$cwd")" || cwd=$(ssh -o BatchMode=yes "$to" 'echo $HOME')
+    argv=()
+    while IFS= read -r arg; do argv+=("$arg"); done < <(jq -r '.[]' <<<"$cmd")
+    run=()
+    [[ ${#argv[@]} -eq 0 ]] || run=(-- "${argv[@]}")
+    if [[ -z $new_sid ]]; then
+      new_sid=$(rex_to new "$label" -c "$cwd" --json ${run[@]+"${run[@]}"} | jq -r .session_id)
+    elif [[ $w != "$last_w" ]]; then
+      rex_to window new -s "$new_sid" -c "$cwd" --focus=false ${run[@]+"${run[@]}"} >/dev/null
+    else
+      rex_to split -s "$new_sid" -c "$cwd" --focus=false ${run[@]+"${run[@]}"} >/dev/null
+    fi
+    last_w=$w
+  done
+  moved+=("$label")
+done
+
+if [[ -n $dry_run ]]; then
+  log "Dry run: nothing copied or opened."
+elif [[ ${#moved[@]} -gt 0 ]]; then
+  log "Opened on $to: ${moved[*]}"
+  log "They're still running on $from too. Once you're happy, stop it: fi-dev stop (or terminate) for $from."
+fi
