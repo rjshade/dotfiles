@@ -8,10 +8,12 @@
 #
 # For each terminal in each session (all sessions, or the SESSIONs named), it
 # copies the git worktree the terminal is in (branch, unpushed commits,
-# uncommitted changes and untracked files, but not node_modules) and the
-# transcript of the Claude Code session running there, then opens a session
-# with the same label on TO that resumes it (`claude --resume <id>`) in the
-# same directory. Terminals without Claude open a shell there.
+# uncommitted changes, untracked files and ignored files up to 1 MB such as
+# .env, but not ignored directories like node_modules) and the transcript of
+# the Claude Code session running there, then opens a session with the same
+# label on TO that resumes it (`claude --resume <id>`) in the same directory.
+# Terminals without Claude open a shell there. It also copies Claude's memory
+# for each project and the folders Claude was told to trust.
 #
 # Data goes FROM -> this machine -> TO over ssh, since the servers can't reach
 # each other. FROM is left as it was: its sessions keep running until you stop
@@ -75,6 +77,16 @@ if top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null); then
     fi
     git -C "$top" ls-files -z --others --exclude-standard |
       tar -C "$top" --null -T - -cf "$out/untracked.tar"
+    # Ignored files too, such as .env, but only single files up to 1 MB: an
+    # ignored directory (node_modules, dist, .claude/worktrees) comes as one
+    # entry ending in /, and is rebuilt rather than copied. .yarn's install
+    # state describes a node_modules the new server doesn't have.
+    git -C "$top" ls-files -z --others --ignored --exclude-standard --directory |
+      while IFS= read -r -d '' f; do
+        if [[ $f != */ && $f != .yarn/* ]] && (( $(stat -c %s "$top/$f" 2>/dev/null || echo 0) <= 1048576 )); then
+          printf '%s\0' "$f"
+        fi
+      done | tar -C "$top" --null -T - -cf "$out/ignored.tar"
   fi
 fi
 if [[ -n $uuid ]]; then
@@ -118,6 +130,7 @@ if [[ -n $top && $top != "$main" ]]; then
       git -C "$top" stash apply -q --index "$wip" 2>/dev/null || git -C "$top" stash apply -q "$wip"
     fi
     [[ ! -f $d/untracked.tar ]] || tar -C "$top" -xf "$d/untracked.tar"
+    [[ ! -f $d/ignored.tar ]] || tar -C "$top" --skip-old-files -xf "$d/ignored.tar"
     git -C "$main" for-each-ref --format='%(refname)' refs/fi-dev-migrate/ |
       while read -r ref; do git -C "$main" update-ref -d "$ref"; done
   fi
@@ -160,6 +173,10 @@ if [[ -z $dry_run ]]; then
   # shellcheck disable=SC2029
   ssh -o BatchMode=yes "$from" "python3 -c $(printf %q "$TRUSTED")" |
     ssh -o BatchMode=yes "$to" "python3 -c $(printf %q "$TRUST")"
+  # Claude's memory for each project, without replacing any the new server
+  # already has
+  ssh -o BatchMode=yes "$from" "bash -c $(printf %q 'cd ~ && shopt -s nullglob && printf "%s\n" .claude/projects/*/memory | tar -czf - -T -')" |
+    ssh -o BatchMode=yes "$to" 'tar -C ~ --skip-old-files -xzf -'
 fi
 n=0
 moved=()
