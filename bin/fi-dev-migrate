@@ -80,7 +80,11 @@ fi
 if [[ -n $uuid ]]; then
   cd ~
   shopt -s nullglob
-  files=(.claude/projects/*/"$uuid".jsonl .claude/projects/*/"$uuid" .claude/file-history/"$uuid" .claude/todos/"$uuid"*)
+  # Not every session has each of these, so keep only the ones it has
+  files=()
+  for f in .claude/projects/*/"$uuid".jsonl .claude/projects/*/"$uuid" .claude/file-history/"$uuid" .claude/todos/"$uuid"*; do
+    [[ -e $f ]] && files+=("$f")
+  done
   [[ ${#files[@]} -eq 0 ]] || tar -cf "$out/claude.tar" "${files[@]}"
 fi
 tar -C "$out" -czf - .
@@ -122,12 +126,41 @@ fi
 [[ ! -f $d/claude.tar ]] || tar -C ~ --skip-old-files -xf "$d/claude.tar"
 EOF
 
+# Print, as JSON, the server's own directories Claude Code has been told to
+# trust (fi-dev copies ~/.claude.json from the Mac, whose trusted paths don't
+# exist on a server)
+read -r -d '' TRUSTED <<'EOF' || true
+import json, os
+home = os.path.expanduser("~")
+projects = json.load(open(f"{home}/.claude.json")).get("projects", {})
+print(json.dumps([p for p, v in projects.items() if p.startswith(home) and v.get("hasTrustDialogAccepted")]))
+EOF
+
+# Trust the directories listed as JSON on stdin, so resumed sessions don't stop
+# at Claude's trust prompt
+read -r -d '' TRUST <<'EOF' || true
+import json, os, sys
+path = os.path.expanduser("~/.claude.json")
+config = json.load(open(path))
+for p in json.load(sys.stdin):
+    config.setdefault("projects", {}).setdefault(p, {})["hasTrustDialogAccepted"] = True
+tmp = path + ".fi-dev-migrate"
+with open(tmp, "w") as f:
+    json.dump(config, f, indent=2)
+os.replace(tmp, path)
+EOF
+
 for host in "$from" "$to"; do
   ssh -o BatchMode=yes "$host" true || { log "can't ssh to $host"; exit 1; }
   rex -S "$host" --timeout 90s ls >/dev/null || { log "can't reach Rex on $host"; exit 1; }
 done
 
 existing=$(rex_to ls --json | jq -r '.sessions[].label')
+if [[ -z $dry_run ]]; then
+  # shellcheck disable=SC2029
+  ssh -o BatchMode=yes "$from" "python3 -c $(printf %q "$TRUSTED")" |
+    ssh -o BatchMode=yes "$to" "python3 -c $(printf %q "$TRUST")"
+fi
 n=0
 moved=()
 for sid in $(rex_from ls --json | jq -r '.sessions[].session_id'); do
@@ -179,8 +212,13 @@ for sid in $(rex_from ls --json | jq -r '.sessions[].session_id'); do
     n=$((n + 1))
     tmp=/tmp/fi-dev-migrate-$$-$n.tgz
     # shellcheck disable=SC2029 # $tmp is meant to expand here
-    ssh -o BatchMode=yes "$from" bash -s -- "$(printf %q "$cwd")" "$(printf %q "$uuid")" <<<"$EXPORT" |
-      ssh -o BatchMode=yes "$to" "cat >$tmp"
+    if ! ssh -o BatchMode=yes "$from" bash -s -- "$(printf %q "$cwd")" "$(printf %q "$uuid")" <<<"$EXPORT" |
+      ssh -o BatchMode=yes "$to" "cat >$tmp"; then
+      # shellcheck disable=SC2029
+      ssh -o BatchMode=yes "$to" "rm -f $tmp"
+      log "  couldn't copy $cwd from $from; stopping. Running this again picks up where it stopped."
+      exit 1
+    fi
     # shellcheck disable=SC2029
     ssh -o BatchMode=yes "$to" bash -s -- "$tmp" <<<"$IMPORT"
   done
