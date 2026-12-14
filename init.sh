@@ -82,6 +82,13 @@ if [[ $IS_SYNOLOGY == false ]]; then
   link_dotfile "$DOTFILES_DIR/gemini/antigravity-cli/title.sh" ~/.gemini/antigravity-cli/title.sh
 fi
 
+# mise installs these into each new Node version, so a Node upgrade doesn't
+# lose the fi-dev CLI. Only on the Mac: fi-dev servers don't run fi-dev, and
+# can't read its registry.
+if [[ $PLATFORM == "Darwin" ]]; then
+  link_dotfile "$DOTFILES_DIR/default-npm-packages" ~/.default-npm-packages
+fi
+
 if find "$backup_dir" -mindepth 1 -print -quit | grep -q .; then
   echo -e "\nExisting dotfiles moved to ${backup_dir}\n\tls -a ${backup_dir}\n"
 fi
