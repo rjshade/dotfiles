@@ -3,9 +3,10 @@
 #
 # Open Claude Code on my fi-dev box in a new Rex session, working in a new git
 # worktree and branch of ~/project/REPO (see claude-worktree), and show it in
-# the Rex app. PROMPT, if given, is Claude's first message and names the branch
-# from its first words; without one the branch gets a timestamp name. Run by
-# the "Claude: web/admin on fi-dev" Rex actions (ctrl+a w / ctrl+a a) in
+# the Rex app. Run on the Mac, it runs its copy on fi-dev over ssh. PROMPT,
+# if given, is Claude's first message and names the branch from its first
+# words; without one the branch gets a timestamp name. Run by the "Claude:
+# web/admin on fi-dev" Rex actions (ctrl+a w / ctrl+a a) in
 # ~/.config/rex/init.lua.
 set -o errexit
 set -o nounset
@@ -14,26 +15,24 @@ set -o pipefail
 repo=${1:?usage: claude-repo REPO [PROMPT]}
 prompt=${2:-}
 
-task=$("$(dirname "$0")/task-slug" "$prompt")
-
-# Rex actions run this with the Rex server's minimal PATH
-PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
-PATH="$PATH:$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
-
-rex=(rex)
-home=$HOME
+# On the Mac, run this script's copy on fi-dev, where the session goes. One
+# ssh (sharing the connection ~/.ssh/config keeps open) is much faster than
+# `rex -S fi-dev` per step, which opens a new ssh tunnel each time.
 if [[ -d $HOME/src ]]; then
-  rex+=(-S fi-dev)
-  home=/home/ubuntu
+  # Rex actions run this with the Rex server's minimal PATH
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+  # ssh joins its arguments into one command line for the remote shell
+  exec ssh -o BatchMode=yes fi-dev "$(printf '%q ' .dotfiles/bin/claude-repo "$repo" "$prompt")"
 fi
 
+task=$("$(dirname "$0")/task-slug" "$prompt")
 label=$repo-$task
-sid=$("${rex[@]}" new "$label" -c "$home/project/$repo" --json -- \
-  "$home/.dotfiles/bin/claude-worktree" "$repo" "$task" ${prompt:+"$prompt"} | jq -r .session_id)
+sid=$(rex new "$label" -c "$HOME/project/$repo" --json -- \
+  "$HOME/.dotfiles/bin/claude-worktree" "$repo" "$task" ${prompt:+"$prompt"} | jq -r .session_id)
 
 # Bring it to the front in the Rex app, if one is connected
-client=$("${rex[@]}" client ls --json | jq -r '[.clients[] | select(.info.kind == "app")][0].client_id // empty')
+client=$(rex client ls --json | jq -r '[.clients[] | select(.info.kind == "app")][0].client_id // empty')
 if [[ -n $client ]]; then
-  "${rex[@]}" -C "$client" do session.select session_id="$sid"
+  rex -C "$client" do session.select session_id="$sid"
 fi
 echo "$sid"
