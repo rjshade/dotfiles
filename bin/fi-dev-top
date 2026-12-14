@@ -1,0 +1,367 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["textual>=1.0"]
+# ///
+"""fi-dev-top: your fi-dev servers, their Rex sessions, and how the machines are doing.
+
+Lists every fi-dev server you own (asleep ones too) from AWS, with the AMI it was
+built from against the latest one. For each running server it shows CPU, RAM,
+disk, disk and network IO and uptime, and every Rex session with what Claude is
+doing in it. Sleeping servers are never contacted, since connecting wakes them.
+
+Keys: enter (or o) on a session opens it in the Rex app, tab switches
+tables, r refreshes, q quits.
+Stats refresh every 15 seconds. Needs a current AWS login
+(aws sso login --profile prod-poweruser).
+"""
+
+import asyncio
+import json
+import os
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical
+from textual.widgets import DataTable, Footer, Header, Static
+
+PROFILE = os.environ.get("AWS_PROFILE", "prod-poweruser")
+REGION = "us-east-1"
+COLLECTOR = Path(__file__).resolve().with_name("fi-dev-top-collect.py")
+REFRESH_SECONDS = 15
+
+
+def owner() -> str:
+    # The same owner fi-dev tags servers with: the local part of git's email
+    email = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True).stdout.strip()
+    return "".join(c if c.isalnum() or c == "-" else "-" for c in email.split("@")[0]) or os.environ["USER"]
+
+
+def alias(name: str) -> str:
+    return "fi-dev" if name == "default" else f"fi-dev-{name}"
+
+
+async def run(*argv: str, stdin: bytes | None = None, timeout: float = 60) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(stdin), timeout)
+    except TimeoutError:
+        proc.kill()
+        raise RuntimeError(f"{argv[0]} timed out")
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode().strip().splitlines()[-1] if err.strip() else f"{argv[0]} failed")
+    return out.decode()
+
+
+async def aws(*args: str) -> dict:
+    return json.loads(await run("aws", "--profile", PROFILE, "--region", REGION, "--output", "json", *args))
+
+
+def tag(obj: dict, key: str, default: str = "") -> str:
+    return next((t["Value"] for t in obj.get("Tags", []) if t["Key"] == key), default)
+
+
+def size(n: float) -> str:
+    for unit in ("B", "K", "M", "G", "T"):
+        if abs(n) < 1024 or unit == "T":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+    return ""
+
+
+def rate(n: float) -> str:
+    return f"{size(n)}/s"
+
+
+def ago(iso: str) -> str:
+    if not iso:
+        return ""
+    # Rex gives nanoseconds; keep whole seconds
+    then = datetime.fromisoformat(iso[:19]).replace(tzinfo=timezone.utc)
+    secs = (datetime.now(timezone.utc) - then).total_seconds()
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if secs >= n:
+            return f"{int(secs // n)}{unit} ago"
+    return "just now"
+
+
+def duration(secs: float) -> str:
+    d, h = int(secs // 86400), int(secs % 86400 // 3600)
+    return f"{d}d {h}h" if d else f"{h}h {int(secs % 3600 // 60)}m"
+
+
+def pct_style(p: float) -> str:
+    return "red" if p >= 90 else "yellow" if p >= 75 else "green"
+
+
+STATE_STYLE = {
+    "working": "bold yellow",
+    "blocked": "bold red",
+    "waiting": "bold red",
+    "failed": "red",
+    "done": "green",
+    "idle": "dim",
+}
+
+
+class FiDevTop(App):
+    TITLE = "fi-dev-top"
+    CSS = """
+    #servers { height: auto; max-height: 40%; }
+    #detail { height: auto; padding: 0 1; color: $text-muted; }
+    #sessions { height: 1fr; }
+    #status { height: 1; padding: 0 1; color: $text-muted; }
+    """
+    BINDINGS = [
+        Binding("q", "quit", "Quit"),
+        Binding("r", "refresh", "Refresh"),
+        Binding("o", "open", "Open in Rex"),
+        Binding("tab", "focus_next", "Switch table"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.servers: list[dict] = []
+        self.stats: dict[str, dict] = {}
+        self.errors: dict[str, str] = {}
+        self.latest_ami = ""
+        self.cli_version = ""
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with Vertical():
+            yield DataTable(id="servers", cursor_type="row", zebra_stripes=True)
+            yield Static(id="detail")
+            yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
+            yield Static("Loading…", id="status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        servers = self.query_one("#servers", DataTable)
+        servers.add_columns("Server", "State", "Sessions", "AMI", "CPU", "RAM", "Disk", "Load", "Disk IO r/w", "Net rx/tx", "Up", "Type")
+        sessions = self.query_one("#sessions", DataTable)
+        sessions.add_columns("Session", "Claude", "Updated", "What", "Directory", "Panes")
+        self.action_refresh()
+        self.set_interval(REFRESH_SECONDS, self.refresh_stats)
+        self.load_cli_version()
+
+    # Data
+
+    def action_refresh(self) -> None:
+        self.load_servers()
+
+    @work(exclusive=True, group="servers")
+    async def load_servers(self) -> None:
+        self.set_status("Asking AWS for your servers…")
+        try:
+            data = await aws(
+                "ec2", "describe-instances",
+                "--filters", "Name=tag:fi-dev-role,Values=devserver", f"Name=tag:fi-dev-owner,Values={owner()}",
+                "Name=instance-state-name,Values=pending,running,stopping,stopped",
+            )
+            images = await aws(
+                "ec2", "describe-images", "--owners", "self",
+                "--filters", "Name=tag:fi-dev-role,Values=devserver-ami", "Name=state,Values=available",
+            )
+        except Exception as e:
+            self.set_status(f"[red]AWS: {e}[/] (aws sso login --profile {PROFILE})")
+            return
+        ami_dates = {i["ImageId"]: tag(i, "fi-dev-date", i.get("CreationDate", "")[:10]) for i in images["Images"]}
+        latest = max(images["Images"], key=lambda i: i.get("CreationDate", ""), default=None)
+        self.latest_ami = ami_dates.get(latest["ImageId"], "") if latest else ""
+        servers = []
+        for r in data["Reservations"]:
+            for i in r["Instances"]:
+                name = tag(i, "fi-dev-name", "default")
+                ami = i.get("ImageId", "")
+                servers.append({
+                    "name": name,
+                    "alias": alias(name),
+                    "state": i["State"]["Name"],
+                    "type": i.get("InstanceType", ""),
+                    # The AMI may have been deregistered since; then say when the server was launched
+                    "ami_date": ami_dates.get(ami) or f"launched {i.get('LaunchTime', '')[:10]}",
+                    "ami_latest": bool(latest) and ami == latest["ImageId"],
+                    "lite": tag(i, "fi-dev-lite") == "true",
+                })
+        self.servers = sorted(servers, key=lambda s: (s["name"] != "default", s["name"]))
+        self.render_servers()
+        await self.collect_all()
+
+    def refresh_stats(self) -> None:
+        if self.servers:
+            self.collect_stats()
+
+    @work(exclusive=True, group="stats")
+    async def collect_stats(self) -> None:
+        await self.collect_all()
+
+    async def collect_all(self) -> None:
+        running = [s for s in self.servers if s["state"] == "running"]
+        self.set_status(f"Collecting stats from {len(running)} running server(s)…")
+        await asyncio.gather(*(self.collect(s) for s in running))
+        now = datetime.now().strftime("%H:%M:%S")
+        self.set_status(f"Updated {now} · latest AMI {self.latest_ami or '?'} · local fi-dev CLI {self.cli_version or '?'}")
+
+    async def collect(self, server: dict) -> None:
+        try:
+            out = await run("ssh", "-o", "BatchMode=yes", server["alias"], "python3", "-", stdin=COLLECTOR.read_bytes(), timeout=45)
+            self.stats[server["alias"]] = json.loads(out)
+            self.errors.pop(server["alias"], None)
+        except Exception as e:
+            self.errors[server["alias"]] = str(e)
+        self.render_servers()
+        self.render_sessions()
+
+    @work(group="cli")
+    async def load_cli_version(self) -> None:
+        try:
+            out = await run("fi-dev", "--version", timeout=20)
+            self.cli_version = out.strip()
+        except Exception:
+            self.cli_version = "not installed"
+
+    # Rendering
+
+    def selected_server(self) -> dict | None:
+        table = self.query_one("#servers", DataTable)
+        if not self.servers or table.cursor_row is None or table.cursor_row >= len(self.servers):
+            return None
+        return self.servers[table.cursor_row]
+
+    def render_servers(self) -> None:
+        table = self.query_one("#servers", DataTable)
+        row = table.cursor_row
+        table.clear()
+        for s in self.servers:
+            st = self.stats.get(s["alias"]) if s["state"] == "running" else None
+            state = {"running": "[green]running[/]", "stopped": "[dim]asleep[/]"}.get(s["state"], f"[yellow]{s['state']}[/]")
+            ami = f"[green]{s['ami_date']}[/]" if s["ami_latest"] else f"[yellow]{s['ami_date']}, not latest[/]"
+            name = s["alias"] + (" [dim]lite[/]" if s["lite"] else "")
+            if st:
+                mem = 100 * st["mem_used"] / st["mem_total"]
+                disk = 100 * st["disk_used"] / st["disk_total"]
+                load = st["load"][0]
+                cells = [
+                    f"[{pct_style(st['cpu_pct'])}]{st['cpu_pct']:.0f}%[/]",
+                    f"[{pct_style(mem)}]{size(st['mem_used'])}[/]/{size(st['mem_total'])}",
+                    f"[{pct_style(disk)}]{disk:.0f}%[/] of {size(st['disk_total'])}",
+                    f"[{pct_style(100 * load / st['cpus'])}]{load:.2f}[/]/{st['cpus']}",
+                    f"{rate(st['disk_read_bps'])} / {rate(st['disk_write_bps'])}",
+                    f"{rate(st['net_rx_bps'])} / {rate(st['net_tx_bps'])}",
+                    duration(st["uptime"]),
+                ]
+                sessions = self.session_summary(st)
+            else:
+                cells = [""] * 7
+                sessions = "[red]unreachable[/]" if s["alias"] in self.errors and s["state"] == "running" else ""
+            table.add_row(name, state, sessions, ami, *cells, s["type"])
+        if self.servers:
+            table.move_cursor(row=min(row or 0, len(self.servers) - 1))
+
+    @staticmethod
+    def session_summary(st: dict) -> str:
+        sessions = st.get("sessions", [])
+        states = [p.get("state") for s in sessions for p in s["panes"]]
+        working = states.count("working")
+        blocked = sum(states.count(x) for x in ("blocked", "waiting"))
+        parts = [str(len(sessions))]
+        if working:
+            parts.append(f"[yellow]{working} working[/]")
+        if blocked:
+            parts.append(f"[red]{blocked} need you[/]")
+        return " · ".join(parts)
+
+    def render_sessions(self) -> None:
+        table = self.query_one("#sessions", DataTable)
+        detail = self.query_one("#detail", Static)
+        row = table.cursor_row
+        table.clear()
+        server = self.selected_server()
+        if not server:
+            detail.update("")
+            return
+        st = self.stats.get(server["alias"])
+        if server["state"] != "running":
+            detail.update(f"{server['alias']} is {server['state']}. Connecting (ssh, Rex) wakes it in about a minute.")
+            return
+        if not st:
+            err = self.errors.get(server["alias"])
+            detail.update(f"[red]{err}[/]" if err else "Collecting…")
+            return
+        info = f"{server['alias']} · Claude Code {st.get('claude_version') or '?'}"
+        if st.get("rex_error"):
+            info += f" · [red]Rex: {st['rex_error']}[/]"
+        detail.update(info)
+        for s in sorted(st.get("sessions", []), key=lambda s: max((p.get("updated_at", "") for p in s["panes"]), default=""), reverse=True):
+            panes = s["panes"]
+            lead = next((p for p in panes if p.get("app")), panes[0] if panes else {})
+            state = lead.get("state", "")
+            what = lead.get("msg", "")
+            if lead.get("tasks"):
+                what = "; ".join(t for t in lead["tasks"] if t) or what
+            cwd = lead.get("cwd", "")
+            for prefix, short in (("/home/ubuntu/project/worktrees/", ""), ("/home/ubuntu/project/", ""), ("/home/ubuntu", "~")):
+                if cwd.startswith(prefix):
+                    cwd = short + cwd[len(prefix):]
+                    break
+            table.add_row(
+                s["label"],
+                f"[{STATE_STYLE.get(state, '')}]{state or lead.get('program', '')}[/]",
+                ago(max((p.get("updated_at", "") for p in panes), default="")),
+                what[:60],
+                cwd,
+                str(len(panes)),
+                key=s["session_id"],
+            )
+        if table.row_count:
+            table.move_cursor(row=min(row or 0, table.row_count - 1))
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.data_table.id == "servers":
+            self.render_sessions()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        # Enter on a session opens it
+        if event.data_table.id == "sessions":
+            self.action_open()
+
+    def set_status(self, text: str) -> None:
+        self.query_one("#status", Static).update(text)
+
+    # Actions
+
+    def action_open(self) -> None:
+        server = self.selected_server()
+        table = self.query_one("#sessions", DataTable)
+        if not server or not table.row_count:
+            return
+        sid = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+        self.open_session(server["alias"], sid)
+
+    @work(group="open")
+    async def open_session(self, host: str, sid: str) -> None:
+        # Select the session in the Rex app connected to that host, as
+        # claude-repo does
+        try:
+            clients = json.loads(await run("rex", "-S", host, "client", "ls", "--json", timeout=30))
+            app = next((c["client_id"] for c in clients.get("clients", []) if c.get("info", {}).get("kind") == "app"), None)
+            if not app:
+                self.notify("No Rex app is connected to that server", severity="warning")
+                return
+            await run("rex", "-S", host, "-C", app, "do", "session.select", f"session_id={sid}", timeout=30)
+        except Exception as e:
+            self.notify(str(e), severity="error")
+
+
+if __name__ == "__main__":
+    FiDevTop().run()
