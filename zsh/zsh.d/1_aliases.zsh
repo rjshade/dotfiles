@@ -148,5 +148,8 @@ alias web='_cd_repo web'
 alias adm='_cd_repo admin'
 alias fw='_cd_repo firmware'
 
+# Log in to Cloudflare Access for admin's `yarn dev:prod` (lasts about a day)
+alias admlogin='cloudflared access login https://admin.fi-corp.net'
+
 # Pull the latest dotfiles and re-run init.sh
 alias dfu='~/.dotfiles/update.sh'
